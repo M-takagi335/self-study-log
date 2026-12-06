@@ -1,10 +1,13 @@
-import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js';
-import { effects, timing, prepareMovie, movieDuration, renderMovieAt } from './movie.js';
-import { canExportMovie, exportMovie } from './export.js';
+import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js?v=20261206-time';
+import {
+  effects, timing, timeDisplays, defaultTimeDisplay, workTimeDisplay, movieTimeLabels,
+  prepareMovie, movieDuration, renderMovieAt,
+} from './movie.js?v=20261206-time';
+import { canExportMovie, exportMovie } from './export.js?v=20261206-time';
 import { decodeImage, loadImage, snapshotPhoto, drawRotatedPhoto, encodePhoto, landscapeAspect, portraitAspect } from './photo.js';
 
 const app = document.querySelector('#app');
-const defaults = { ghost: true, opacity: 35, mode: 'random', manual: 'fade', lastRandom: null };
+const defaults = { ghost: true, opacity: 35, mode: 'random', manual: 'fade', lastRandom: null, timeDisplay: defaultTimeDisplay };
 const dateLabel = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'full' });
 const timeLabel = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const dateOf = value => {
@@ -342,7 +345,11 @@ function confirmPhoto(session, still, capturedAt) {
       }
       const effect = settings.mode === 'random' ? pick(settings.lastRandom) : settings.manual;
       const next = settings.mode === 'random' ? { ...settings, lastRandom: effect } : settings;
-      const work = { ...session, day: dateOf(session.startAt), endAt: capturedAt, durationMs: Math.max(0, capturedAt - session.startAt), endPhoto: blob, effect, timing };
+      const work = {
+        ...session, day: dateOf(session.startAt), endAt: capturedAt,
+        durationMs: Math.max(0, capturedAt - session.startAt), endPhoto: blob, effect, timing,
+        timeDisplay: settings.timeDisplay,
+      };
       await finishSession(work, next);
       settings = next;
       if (version === viewVersion) await movie(work, { autoplay: true });
@@ -443,11 +450,13 @@ function setupMovieExport(photos, currentWork, controls, version) {
 async function movie(initial, { autoplay = false, returnTo } = {}) {
   let work = initial;
   const options = Object.entries(effects).map(([id, name]) => '<option value="' + id + '">' + name + '</option>').join('');
+  const timeOptions = Object.entries(timeDisplays).map(([id, name]) => '<option value="' + id + '">' + name + '</option>').join('');
   const version = show('movie', '<header class="row">' + button('ホーム', 'home', 'quiet') +
     '<h1>ムービー</h1></header><p class="metadata">' + labelDay(work.day) + '<br>' + timeRange(work) +
     '</p><canvas width="800" height="600" aria-label="はじまりとおわりの写真のムービー"></canvas>' +
     '<div class="stack">' + button('再生', 'play', 'primary') +
     '<label class="field">アニメーション<select id="effect">' + options + '</select></label>' +
+    '<label class="field">時間表示<select id="time-display">' + timeOptions + '</select></label>' +
     button('ランダム再抽選', 'reroll') + button('動画を保存', 'export') +
     '<section class="export-result" hidden aria-label="動画ファイル">' +
     '<p class="export-status" role="status"></p><progress max="100" value="0" aria-label="動画の生成進捗" hidden></progress>' +
@@ -457,17 +466,24 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
   action('home', home);
   if (returnTo) action('collection', task(returnTo));
   const select = query('#effect');
+  const timeSelect = query('#time-display');
   const play = query('[data-action="play"]');
   const reroll = query('[data-action="reroll"]');
   const canvas = query('canvas');
   const exportButton = query('[data-action="export"]');
   select.value = work.effect;
-  play.disabled = reroll.disabled = select.disabled = exportButton.disabled = true;
+  timeSelect.value = workTimeDisplay(work);
+  play.disabled = reroll.disabled = select.disabled = timeSelect.disabled = exportButton.disabled = true;
   try {
     const photos = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
     if (version !== viewVersion) return;
     const [before, after] = prepareMovie(canvas, ...photos);
-    const render = elapsed => renderMovieAt(canvas, before, after, work.effect, work.timing, elapsed);
+    let labels = movieTimeLabels(work);
+    let renderedAt = 0;
+    const render = elapsed => {
+      renderedAt = elapsed;
+      renderMovieAt(canvas, before, after, work.effect, work.timing, elapsed, labels);
+    };
     render(0);
     const playback = () => {
       cancelAnimationFrame(animation);
@@ -489,28 +505,33 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
       };
       animation = requestAnimationFrame(tick);
     };
-    const exporter = setupMovieExport(photos, () => work, [play, reroll, select], version);
-    const change = async (id, mode) => {
-      select.disabled = reroll.disabled = exportButton.disabled = true;
-      const next = { ...work, effect: id };
-      const prefs = { ...settings, mode, ...(mode === 'random' ? { lastRandom: id } : { manual: id }) };
+    const exporter = setupMovieExport(photos, () => work, [play, reroll, select, timeSelect], version);
+    const change = async (changes, preferences) => {
+      select.disabled = timeSelect.disabled = reroll.disabled = exportButton.disabled = true;
       try {
-        await updateWork(next, prefs);
-        settings = prefs;
+        await updateWork(work.id, changes, preferences);
+        settings = { ...settings, ...preferences };
         if (version !== viewVersion) return;
-        work = next;
+        work = { ...work, ...changes };
+        labels = movieTimeLabels(work);
         exporter.clear();
-        playback();
+        if (changes.effect) playback();
+        else render(renderedAt);
       } finally {
         select.value = work.effect;
-        select.disabled = reroll.disabled = false;
+        timeSelect.value = workTimeDisplay(work);
+        select.disabled = timeSelect.disabled = reroll.disabled = false;
         exportButton.disabled = !exporter.available;
       }
     };
     action('play', playback);
-    action('reroll', task(() => change(pick(work.effect, settings.lastRandom), 'random')));
-    select.addEventListener('change', task(() => change(select.value, 'manual')));
-    play.disabled = reroll.disabled = select.disabled = false;
+    action('reroll', task(() => {
+      const effect = pick(work.effect, settings.lastRandom);
+      return change({ effect }, { mode: 'random', lastRandom: effect });
+    }));
+    select.addEventListener('change', task(() => change({ effect: select.value }, { mode: 'manual', manual: select.value })));
+    timeSelect.addEventListener('change', task(() => change({ timeDisplay: timeSelect.value }, { timeDisplay: timeSelect.value })));
+    play.disabled = reroll.disabled = select.disabled = timeSelect.disabled = false;
     exportButton.disabled = !exporter.available;
     if (autoplay) playback();
   } catch (error) {

@@ -1,4 +1,4 @@
-import { movieDuration, prepareMovie, renderMovieAt } from './movie.js';
+import { movieDuration, movieTimeLabels, prepareMovie, renderMovieAt } from './movie.js?v=20261206-time';
 
 const fps = 30;
 const formats = [
@@ -109,7 +109,8 @@ export async function exportMovie(photos, work, { signal, onProgress }) {
   if (!available.length) throw new Error('このブラウザは動画の書き出しに対応していません。');
   const canvas = document.createElement('canvas');
   const prepared = prepareMovie(canvas, ...photos, { longEdge: 1920, shortEdge: 1080, even: true });
-  const render = elapsed => renderMovieAt(canvas, ...prepared, work.effect, work.timing, elapsed);
+  const labels = movieTimeLabels(work);
+  const render = elapsed => renderMovieAt(canvas, ...prepared, work.effect, work.timing, elapsed, labels);
   const duration = movieDuration(work.timing);
   try {
     for (const format of available) {

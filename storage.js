@@ -104,13 +104,14 @@ export async function finishSession(work, settings) {
     });
   });
 }
-export function updateWork(work, settings) {
+export function updateWork(id, changes, preferences) {
   return transact(['state', 'works'], 'readwrite', (table, read) => {
     const works = table('works');
-    read(works.get(work.id), current => {
+    read(works.get(id), current => {
       if (!current) throw new Error('作品が削除されました。コレクションを確認してください。');
-      works.put({ ...current, effect: work.effect });
-      table('state').put(settings, 'settings');
+      works.put({ ...current, ...changes });
+      const state = table('state');
+      read(state.get('settings'), settings => state.put({ ...settings, ...preferences }, 'settings'));
     });
   });
 }

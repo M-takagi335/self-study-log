@@ -15,8 +15,35 @@ export const effects = {
 };
 
 export const timing = { start: 1500, transition: 2000, end: 1500 };
+export const timeDisplays = { none: 'なし', clock: '時刻', elapsed: '経過時間' };
+export const defaultTimeDisplay = 'elapsed';
+const clockFormat = new Intl.DateTimeFormat('ja-JP', {
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 const clamp = value => Math.min(1, Math.max(0, value));
 const ease = value => value * value * (3 - 2 * value);
+
+export function workTimeDisplay(work) {
+  return Object.prototype.hasOwnProperty.call(timeDisplays, work.timeDisplay) ? work.timeDisplay : 'none';
+}
+
+export function movieTimeLabels(work) {
+  const mode = workTimeDisplay(work);
+  if (mode === 'none' || !Number.isFinite(work.startAt) || !Number.isFinite(work.endAt)) return null;
+  if (mode === 'clock') return { start: clockFormat.format(work.startAt), end: clockFormat.format(work.endAt) };
+
+  const seconds = Math.max(0, Math.floor((work.endAt - work.startAt) / 1000));
+  if (seconds < 60) return { end: '+' + seconds + 's' };
+  const totalMinutes = Math.floor(seconds / 60);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor(totalMinutes / 60) % 24;
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days) parts.push(days + 'd');
+  if (hours) parts.push(hours + 'h');
+  if (minutes) parts.push(minutes + 'm');
+  return { end: '+' + parts.join(' ') };
+}
 
 export function prepareMovie(canvas, startPhoto, endPhoto, { longEdge = 800, shortEdge = longEdge, even = false } = {}) {
   const width = startPhoto.naturalWidth;
@@ -44,8 +71,35 @@ export function prepareMovie(canvas, startPhoto, endPhoto, { longEdge = 800, sho
 
 export const movieDuration = ({ start, transition, end }) => start + transition + end;
 
-export function renderMovieAt(canvas, before, after, effect, { start, transition }, elapsed) {
-  frame(canvas, before, after, effect, (elapsed - start) / transition);
+export function renderMovieAt(canvas, before, after, effect, { start, transition }, elapsed, labels) {
+  const progress = (elapsed - start) / transition;
+  frame(canvas, before, after, effect, progress);
+  if (!labels) return;
+
+  // Keep a single label anchored in the frame, even when the photos move or rotate.
+  const first = progress < 0.5;
+  const text = first ? labels.start : labels.end;
+  const opacity = ease(clamp(first ? (0.5 - progress) / 0.35 : (progress - 0.5) / 0.35));
+  if (!text || !opacity) return;
+
+  const context = canvas.getContext('2d', { alpha: false });
+  const unit = Math.min(canvas.width, canvas.height);
+  const fontSize = unit * 0.051;
+  const inset = unit * 0.046;
+  context.save();
+  context.globalAlpha = opacity;
+  context.font = '600 ' + fontSize + 'px system-ui, sans-serif';
+  context.textBaseline = 'bottom';
+  context.lineJoin = 'round';
+  context.lineWidth = Math.max(0.5, fontSize * 0.085);
+  context.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+  context.fillStyle = '#fff';
+  context.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  context.shadowBlur = fontSize * 0.18;
+  context.shadowOffsetY = fontSize * 0.05;
+  context.strokeText(text, inset, canvas.height - inset);
+  context.fillText(text, inset, canvas.height - inset);
+  context.restore();
 }
 
 export function frame(canvas, before, after, effect, progress) {
