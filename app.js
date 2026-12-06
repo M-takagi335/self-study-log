@@ -142,7 +142,7 @@ async function home() {
       '<figure><img src="' + imageUrl(session.startPhoto) + '" alt="はじまりの写真"><figcaption>記録中 · ' +
         timeLabel.format(session.startAt) + ' 開始</figcaption></figure>' :
       '<div class="empty-frame" aria-hidden="true"><span></span><span></span></div>') +
-      '<div class="stack">' + button(session ? 'おわる' : 'はじめる', 'capture', 'primary') +
+      '<div class="stack">' + button(session ? '作業をおわる' : 'はじめる', 'capture', 'primary') +
       button('コレクション', 'collection') + (session ? button('記録を取り消す', 'cancel', 'quiet') : '') + '</div>';
     action('capture', () => camera(session));
     action('collection', task(() => collection()));
