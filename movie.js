@@ -15,6 +15,30 @@ export const timing = { start: 1500, transition: 2000, end: 1500 };
 const clamp = value => Math.min(1, Math.max(0, value));
 const ease = value => value * value * (3 - 2 * value);
 
+export function prepareMovie(canvas, startPhoto, endPhoto) {
+  const startWidth = startPhoto.naturalWidth;
+  const startHeight = startPhoto.naturalHeight;
+  const scale = Math.min(1, 800 / Math.max(startWidth, startHeight));
+  canvas.width = Math.max(1, Math.round(startWidth * scale));
+  canvas.height = Math.max(1, Math.round(startHeight * scale));
+  if (startWidth === startHeight) canvas.height = Math.max(1, Math.round(canvas.width * 3 / 4));
+
+  // Fit both photos once so every effect samples the same coordinate system.
+  return [startPhoto, endPhoto].map(photo => {
+    const fitted = document.createElement('canvas');
+    fitted.width = canvas.width;
+    fitted.height = canvas.height;
+    const context = fitted.getContext('2d', { alpha: false });
+    const ratio = Math.min(fitted.width / photo.naturalWidth, fitted.height / photo.naturalHeight);
+    const width = photo.naturalWidth * ratio;
+    const height = photo.naturalHeight * ratio;
+    context.fillStyle = '#202823';
+    context.fillRect(0, 0, fitted.width, fitted.height);
+    context.drawImage(photo, (fitted.width - width) / 2, (fitted.height - height) / 2, width, height);
+    return fitted;
+  });
+}
+
 export function frame(canvas, before, after, effect, progress) {
   const ctx = canvas.getContext('2d', { alpha: false });
   const { width: w, height: h } = canvas;

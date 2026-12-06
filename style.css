@@ -60,14 +60,19 @@ h1:focus { outline: none; }
   transform: translate(-12%, -12%) rotate(-9deg);
 }
 .empty-frame span + span { transform: translate(12%, 12%) rotate(6deg); background: #f0f2eb; }
-figure img, canvas {
+figure img, [data-screen="movie"] canvas {
   display: block;
   width: 100%;
-  aspect-ratio: 4 / 3;
   border-radius: .85rem;
   background: #202823;
 }
-figure img { object-fit: cover; }
+figure img { aspect-ratio: 4 / 3; object-fit: contain; }
+[data-screen="movie"] canvas {
+  width: auto;
+  max-width: 100%;
+  max-height: 70vh;
+  margin-inline: auto;
+}
 figcaption, .notice, footer { margin-top: .8rem; }
 .metadata { margin-bottom: .85rem; }
 .muted, .metadata, footer { color: var(--muted); font-size: .875rem; line-height: 1.6; }
@@ -107,7 +112,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; }
   border-radius: .75rem;
   background: var(--paper);
 }
-.work img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: .4rem; }
+.work img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: .4rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .35rem; }
 
 main:is([data-screen="camera"], [data-screen="review"]) {
@@ -141,14 +146,14 @@ main:is([data-screen="camera"], [data-screen="review"]) {
   width: min(100%, calc(100cqh * var(--photo-aspect)));
   max-height: 100%;
 }
-.capture-frame video, .capture-frame img {
+.capture-frame video, .capture-frame img, .capture-frame canvas {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 0;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center;
 }
 .capture-frame video:not(.is-live) { opacity: 0; }
@@ -177,3 +182,19 @@ main:is([data-screen="camera"], [data-screen="review"]) {
 }
 #opacity { width: clamp(3.5rem, 19vw, 8rem); min-height: 44px; margin: 0; }
 #opacity-value { min-width: 2.4em; }
+
+.rotation-controls {
+  margin-inline-start: auto;
+  display: flex;
+}
+.rotation-controls button {
+  min-width: 44px;
+  padding: 0 .35rem;
+  font-size: 1.65rem;
+  line-height: 1;
+}
+.orientation-message {
+  padding: .25rem 0;
+  color: var(--accent);
+  font-size: .875rem;
+}

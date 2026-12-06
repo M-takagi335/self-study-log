@@ -1,6 +1,6 @@
 import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js';
-import { effects, timing, frame } from './movie.js';
-import { decodeImage, loadImage, capturePhoto, landscapeAspect, portraitAspect } from './photo.js';
+import { effects, timing, prepareMovie, frame } from './movie.js';
+import { decodeImage, loadImage, snapshotPhoto, drawRotatedPhoto, encodePhoto, landscapeAspect, portraitAspect } from './photo.js';
 
 const app = document.querySelector('#app');
 const defaults = { ghost: true, opacity: 35, mode: 'random', manual: 'fade', lastRandom: null };
@@ -163,9 +163,8 @@ function saveGhost(patch) {
   saveQueue.catch(error => { if (viewVersion === version) report(error); });
 }
 
-function camera(session, guide, aspect = session
-  ? session.photoAspect ?? landscapeAspect
-  : matchMedia('(orientation: portrait)').matches ? portraitAspect : landscapeAspect) {
+function camera(session, guide) {
+  const aspect = session?.photoAspect ?? (matchMedia('(orientation: portrait)').matches ? portraitAspect : landscapeAspect);
   const title = session ? '終了写真を撮る' : '開始写真を撮る';
   const version = show('camera', '<header class="row">' + button('戻る', 'back', 'quiet') +
     '<h1>' + title + '</h1></header><div class="capture-stage"><div class="viewport capture-frame">' +
@@ -236,9 +235,11 @@ function camera(session, guide, aspect = session
   function showLiveFrame() {
     if (version === viewVersion && stream && video.srcObject === stream &&
         video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
+      viewport.style.setProperty('--photo-aspect', video.videoWidth / video.videoHeight);
       present('ready');
     }
   }
+  video.addEventListener('resize', showLiveFrame);
   video.addEventListener('loadeddata', showLiveFrame);
   video.addEventListener('playing', showLiveFrame);
   watchCamera = () => present('paused', 'カメラを停止しました。撮影するには再開してください。');
@@ -266,12 +267,11 @@ function camera(session, guide, aspect = session
       syncGuide();
     });
   }
-  const review = async (source, capturedAt) => {
+  const review = (source, capturedAt) => {
     if (version !== viewVersion) return;
-    const pending = capturePhoto(source, aspect);
+    const still = snapshotPhoto(source);
     if (source === video) suspendCamera();
-    const blob = await pending;
-    if (version === viewVersion) confirmPhoto(session, guide, blob, capturedAt, aspect);
+    confirmPhoto(session, guide, still, capturedAt);
   };
   action('shutter', task(() => review(video, Date.now())));
   file.addEventListener('change', task(async () => {
@@ -282,31 +282,48 @@ function camera(session, guide, aspect = session
   open();
 }
 
-function confirmPhoto(session, guide, blob, capturedAt, aspect) {
+function confirmPhoto(session, guide, still, capturedAt) {
   const version = show('review', '<header class="row">' + button('戻る', 'back', 'quiet') +
-    '<h1>写真を確認</h1></header><div class="capture-stage"><figure class="capture-frame"></figure></div>' +
-    '<div class="capture-controls capture-actions">' + button('撮り直す', 'retake') +
-    button('この写真を使う', 'save', 'primary') + '</div>');
+    '<h1>写真を確認</h1><div class="rotation-controls">' +
+    '<button type="button" class="quiet" data-action="rotate-left" aria-label="左に90度回転">↶</button>' +
+    '<button type="button" class="quiet" data-action="rotate-right" aria-label="右に90度回転">↷</button></div></header>' +
+    '<div class="capture-stage"><figure class="capture-frame"><canvas role="img" aria-label="撮影した写真"></canvas></figure></div>' +
+    '<div class="capture-controls"><p class="orientation-message" role="status" hidden>' +
+    'はじまりの写真と向きが異なります。写真を回転するか、撮り直してください。</p>' +
+    '<div class="capture-actions">' + button('撮り直す', 'retake') +
+    button('この写真を使う', 'save', 'primary') + '</div></div>');
   const preview = query('.capture-frame');
-  preview.style.setProperty('--photo-aspect', aspect);
+  const canvas = query('canvas');
+  const message = query('.orientation-message');
   const back = query('[data-action="back"]');
   const retake = query('[data-action="retake"]');
   const save = query('[data-action="save"]');
-  save.disabled = true;
-  decodeImage(imageUrl(blob)).then(image => {
-    if (version !== viewVersion) return;
-    image.alt = '撮影した写真';
-    preview.append(image);
-    save.disabled = false;
-  }).catch(error => {
-    if (version === viewVersion) report(error);
-  });
+  const rotateLeft = query('[data-action="rotate-left"]');
+  const rotateRight = query('[data-action="rotate-right"]');
+  const startAspect = session?.photoAspect ?? landscapeAspect;
+  let turns = 0;
+
+  function updatePreview(delta) {
+    turns = (turns + delta + 4) % 4;
+    drawRotatedPhoto(still, canvas, turns);
+    const aspect = canvas.width / canvas.height;
+    preview.style.setProperty('--photo-aspect', aspect);
+    const mismatched = Boolean(session) && (startAspect < 1) !== (aspect < 1);
+    message.hidden = !mismatched;
+    save.disabled = mismatched;
+  }
+
+  updatePreview(0);
+  action('rotate-left', () => updatePreview(-1));
+  action('rotate-right', () => updatePreview(1));
   action('back', home);
-  action('retake', () => camera(session, guide, aspect));
+  action('retake', () => camera(session, guide));
   action('save', task(async () => {
-    back.disabled = retake.disabled = true;
+    back.disabled = retake.disabled = rotateLeft.disabled = rotateRight.disabled = true;
     try {
       await saveQueue.catch(() => {});
+      const aspect = canvas.width / canvas.height;
+      const blob = await encodePhoto(canvas);
       if (!session) {
         await startSession({ id: newSessionId(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect });
         if (version === viewVersion) await home();
@@ -321,7 +338,7 @@ function confirmPhoto(session, guide, blob, capturedAt, aspect) {
     } catch (error) {
       if (version === viewVersion) report(error, true);
     } finally {
-      back.disabled = retake.disabled = false;
+      back.disabled = retake.disabled = rotateLeft.disabled = rotateRight.disabled = false;
     }
   }));
 }
@@ -344,12 +361,9 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
   select.value = work.effect;
   play.disabled = reroll.disabled = select.disabled = true;
   try {
-    const [before, after] = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
+    const photos = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
     if (version !== viewVersion) return;
-    // Legacy works and new portrait works each retain their original framing.
-    canvas.width = before.naturalWidth / 2;
-    canvas.height = before.naturalHeight / 2;
-    canvas.style.aspectRatio = canvas.width + ' / ' + canvas.height;
+    const [before, after] = prepareMovie(canvas, ...photos);
     frame(canvas, before, after, work.effect, 0);
     const playback = () => {
       cancelAnimationFrame(animation);

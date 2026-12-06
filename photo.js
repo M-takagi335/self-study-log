@@ -22,23 +22,33 @@ export async function loadImage(blob) {
   }
 }
 
-export async function capturePhoto(source, aspect = landscapeAspect) {
-  const photoWidth = aspect < 1 ? 1200 : 1600;
-  const photoHeight = aspect < 1 ? 1600 : 1200;
-  const sw = source.videoWidth || source.naturalWidth;
-  const sh = source.videoHeight || source.naturalHeight;
-  if (!sw || !sh) throw new Error('写真の準備ができていません。もう一度お試しください。');
+export function snapshotPhoto(source) {
+  // drawImage uses the browser's decoded EXIF orientation.
+  const width = source.videoWidth || source.naturalWidth;
+  const height = source.videoHeight || source.naturalHeight;
+  if (!width || !height) throw new Error('写真の準備ができていません。もう一度お試しください。');
+  const scale = Math.min(1, 1600 / Math.max(width, height));
   const canvas = document.createElement('canvas');
-  canvas.width = photoWidth;
-  canvas.height = photoHeight;
-  const scale = Math.max(photoWidth / sw, photoHeight / sh);
-  const width = photoWidth / scale;
-  const height = photoHeight / scale;
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
   const context = canvas.getContext('2d', { alpha: false });
   context.fillStyle = '#fff';
-  context.fillRect(0, 0, photoWidth, photoHeight);
-  context.drawImage(source, (sw - width) / 2, (sh - height) / 2, width, height,
-    0, 0, photoWidth, photoHeight);
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+export function drawRotatedPhoto(source, preview, turns) {
+  const sideways = turns % 2 !== 0;
+  preview.width = sideways ? source.height : source.width;
+  preview.height = sideways ? source.width : source.height;
+  const context = preview.getContext('2d', { alpha: false });
+  context.translate(preview.width / 2, preview.height / 2);
+  context.rotate(turns * Math.PI / 2);
+  context.drawImage(source, -source.width / 2, -source.height / 2);
+}
+
+export function encodePhoto(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => {
       if (blob) resolve(blob);
