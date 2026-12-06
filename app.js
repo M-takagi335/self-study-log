@@ -1,0 +1,400 @@
+import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js';
+import { effects, timing, frame } from './movie.js';
+import { loadImage, capturePhoto } from './photo.js';
+
+const app = document.querySelector('#app');
+const defaults = { ghost: true, opacity: 35, mode: 'random', manual: 'fade', lastRandom: null };
+const dateLabel = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'full' });
+const timeLabel = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const dateOf = value => {
+  const date = new Date(value);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map(part => String(part).padStart(2, '0')).join('-');
+};
+const labelDay = key => dateLabel.format(new Date(key + 'T00:00:00'));
+const timeRange = work => {
+  const ending = dateOf(work.endAt) === work.day ? '' : labelDay(dateOf(work.endAt)) + ' ';
+  return timeLabel.format(work.startAt) + ' 〜 ' + ending + timeLabel.format(work.endAt);
+};
+const pick = (...excluded) => {
+  const options = Object.keys(effects).filter(id => !excluded.includes(id));
+  return options[Math.floor(Math.random() * options.length)];
+};
+const button = (label, action, style = '') => '<button type="button" data-action="' + action + '" class="' + style + '">' + label + '</button>';
+const query = selector => app.querySelector(selector);
+const action = (name, run) => query('[data-action="' + name + '"]').addEventListener('click', run);
+let settings = { ...defaults };
+let stream;
+let cameraVersion = 0;
+let viewVersion = 0;
+let animation;
+let urls = [];
+let saveQueue = Promise.resolve();
+let screen = '';
+let watchCamera = null;
+
+function stopCamera() {
+  cameraVersion++;
+  stream?.getTracks().forEach(track => track.stop());
+  stream = undefined;
+  const video = query('video');
+  if (video) video.srcObject = null;
+}
+
+function suspendCamera() {
+  if (screen !== 'camera') return;
+  stopCamera();
+  watchCamera?.();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendCamera();
+});
+window.addEventListener('pagehide', () => {
+  suspendCamera();
+  cancelAnimationFrame(animation);
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) watchCamera?.();
+});
+
+function show(name, body) {
+  stopCamera();
+  cancelAnimationFrame(animation);
+  urls.forEach(url => URL.revokeObjectURL(url));
+  urls = [];
+  watchCamera = null;
+  screen = name;
+  viewVersion++;
+  app.innerHTML = body + '<p class="notice" role="status" hidden></p>';
+  const heading = query('h1');
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+  window.scrollTo(0, 0);
+  return viewVersion;
+}
+
+function imageUrl(blob) {
+  const url = URL.createObjectURL(blob);
+  urls.push(url);
+  return url;
+}
+
+function report(error) {
+  const notice = query('.notice');
+  notice.hidden = false;
+  if (error?.name === 'QuotaExceededError') {
+    notice.textContent = '空き容量が足りません。不要な作品を削除するか、端末の空き容量を増やしてからお試しください。';
+  } else {
+    notice.textContent = error?.name === 'Error' ? error.message :
+      'データを読み込み、または保存できませんでした。端末の保存設定を確認して、もう一度お試しください。';
+  }
+}
+
+function task(run) {
+  let busy = false;
+  return async event => {
+    if (busy) return;
+    const version = viewVersion;
+    const control = event?.currentTarget;
+    busy = true;
+    if (control) control.disabled = true;
+    query('.notice').hidden = true;
+    try { await run(); } catch (error) {
+      if (version === viewVersion) report(error);
+    } finally {
+      busy = false;
+      if (control) control.disabled = false;
+    }
+  };
+}
+
+async function home() {
+  const version = show('home', '<header class="brand">self-study-log</header><section class="hero"><h1>自習フォトムービー</h1><p class="today">' +
+    labelDay(dateOf(Date.now())) + '</p></section><div id="home-controls">読み込み中…</div><footer>写真と作品はこのブラウザに保存されます。ブラウザのデータを消去すると失われることがあります。</footer>');
+  try {
+    await saveQueue.catch(() => {});
+    const [session, persisted] = await Promise.all([get('state', 'session'), get('state', 'settings')]);
+    if (version !== viewVersion) return;
+    settings = { ...defaults, ...persisted };
+    query('#home-controls').innerHTML = (session ?
+      '<figure><img src="' + imageUrl(session.startPhoto) + '" alt="開始写真"><figcaption>自習中 · ' +
+        timeLabel.format(session.startAt) + ' 開始</figcaption></figure>' :
+      '<div class="empty-frame" aria-hidden="true"><span></span><span></span></div>') +
+      '<div class="stack">' + button(session ? '自習をおわる' : '自習をはじめる', 'capture', 'primary') +
+      button('コレクション', 'collection') + (session ? button('自習を取り消す', 'cancel', 'quiet') : '') + '</div>';
+    const capture = task(async () => {
+      const latest = session ? null : (await allWorks()).sort((a, b) => b.endAt - a.endAt)[0];
+      if (version === viewVersion) camera(session, session?.startPhoto ?? latest?.endPhoto);
+    });
+    action('capture', capture);
+    action('collection', task(() => collection()));
+    if (session) action('cancel', task(async () => {
+      if (confirm('進行中の自習を取り消しますか？ 開始写真も削除されます。')) {
+        await cancelSession(session);
+        await home();
+      }
+    }));
+  } catch (error) {
+    if (version !== viewVersion) return;
+    query('#home-controls').innerHTML = button('もう一度読み込む', 'retry', 'primary');
+    action('retry', home);
+    report(error);
+  }
+}
+
+function saveGhost(patch) {
+  settings = { ...settings, ...patch };
+  const snapshot = settings;
+  const version = viewVersion;
+  saveQueue = saveQueue.catch(() => {}).then(() => put('state', snapshot, 'settings'));
+  saveQueue.catch(error => { if (viewVersion === version) report(error); });
+}
+
+function camera(session, guide) {
+  const title = session ? '終了写真を撮る' : '開始写真を撮る';
+  const version = show('camera', '<header class="row">' + button('戻る', 'back', 'quiet') +
+    '<h1>' + title + '</h1></header><div class="viewport"><video autoplay muted playsinline></video>' +
+    (guide ? '<img class="ghost" src="' + imageUrl(guide) + '" alt="">' : '') +
+    '</div><p class="camera-status" role="status">カメラを準備しています…</p>' +
+    (guide ? '<div class="ghost-controls"><label><input type="checkbox" id="ghost"> ゴースト表示</label>' +
+      '<label id="opacity-row" for="opacity">不透明度 <output id="opacity-value"></output><input id="opacity" type="range" min="10" max="80"></label></div>' : '') +
+    '<div class="stack"><button type="button" class="shutter" data-action="shutter" aria-label="撮影" disabled></button>' +
+    button('カメラを再開', 'restart') +
+    '<label id="file-choice" class="file-choice" hidden>写真を選ぶ<input type="file" accept="image/*" aria-describedby="file-help"></label>' +
+    '<p id="file-help" class="muted" hidden>写真ファイルを選ぶ場合は、ゴースト撮影アシストを利用できません。</p></div>');
+  const video = query('video');
+  const status = query('.camera-status');
+  const shutter = query('[data-action="shutter"]');
+  const restart = query('[data-action="restart"]');
+  const file = query('input[type=file]');
+  function present(state, message = '') {
+    if (version !== viewVersion) return;
+    status.textContent = message;
+    status.hidden = !message;
+    shutter.hidden = state === 'paused' || state === 'failed';
+    shutter.disabled = state !== 'ready';
+    restart.hidden = state !== 'paused' && state !== 'failed';
+    query('#file-choice').hidden = state !== 'failed';
+    query('#file-help').hidden = state !== 'failed';
+    if (guide) {
+      query('.ghost-controls').hidden = state !== 'ready';
+      syncGuide();
+    }
+  }
+  function syncGuide() {
+    const ghost = query('.ghost');
+    ghost.hidden = !settings.ghost || shutter.disabled;
+    ghost.style.opacity = settings.opacity / 100;
+    query('#ghost').checked = settings.ghost;
+    query('#opacity-row').hidden = !settings.ghost;
+    query('#opacity').value = settings.opacity;
+    query('#opacity-value').value = settings.opacity + '%';
+  }
+  async function open() {
+    stopCamera();
+    const attempt = cameraVersion;
+    present('loading', 'カメラを準備しています…');
+    try {
+      const candidate = await navigator.mediaDevices.getUserMedia({ audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 }, height: { ideal: 1200 } } });
+      if (attempt !== cameraVersion || version !== viewVersion || document.hidden) {
+        candidate.getTracks().forEach(track => track.stop());
+        return;
+      }
+      stream = candidate;
+      video.srcObject = candidate;
+      await video.play();
+      if (attempt === cameraVersion) present('ready');
+    } catch (error) {
+      if (attempt !== cameraVersion || version !== viewVersion) return;
+      stopCamera();
+      present('failed', error?.name === 'NotAllowedError' ?
+        'カメラの使用が許可されていません。写真を選ぶか、ブラウザの権限を確認してください。' :
+        'カメラを利用できません。写真を選ぶか、カメラを再開してください。');
+    }
+  }
+  watchCamera = () => present('paused', 'カメラを停止しました。撮影するには再開してください。');
+  action('back', home);
+  action('restart', open);
+  if (guide) {
+    query('#ghost').addEventListener('change', event => {
+      saveGhost({ ghost: event.target.checked });
+      syncGuide();
+    });
+    query('#opacity').addEventListener('input', event => {
+      saveGhost({ opacity: Number(event.target.value) });
+      syncGuide();
+    });
+  }
+  const review = async (source, capturedAt) => {
+    const pending = capturePhoto(source);
+    if (source === video) suspendCamera();
+    const blob = await pending;
+    if (version === viewVersion) confirmPhoto(session, guide, blob, capturedAt);
+  };
+  action('shutter', task(() => review(video, Date.now())));
+  file.addEventListener('change', task(async () => {
+    const selected = file.files[0];
+    file.value = '';
+    if (selected) await review(await loadImage(selected), Date.now());
+  }));
+  open();
+}
+
+function confirmPhoto(session, guide, blob, capturedAt) {
+  const version = show('review', '<header class="row">' + button('戻る', 'back', 'quiet') +
+    '<h1>写真を確認</h1></header><figure><img src="' + imageUrl(blob) + '" alt="撮影した写真"></figure>' +
+    '<div class="stack">' + button('この写真を使う', 'save', 'primary') + button('撮り直す', 'retake') + '</div>');
+  const back = query('[data-action="back"]');
+  const retake = query('[data-action="retake"]');
+  action('back', home);
+  action('retake', () => camera(session, guide));
+  action('save', task(async () => {
+    back.disabled = retake.disabled = true;
+    try {
+      await saveQueue.catch(() => {});
+      if (!session) {
+        await startSession({ id: crypto.randomUUID(), startAt: capturedAt, startPhoto: blob });
+        if (version === viewVersion) await home();
+        return;
+      }
+      const effect = settings.mode === 'random' ? pick(settings.lastRandom) : settings.manual;
+      const next = settings.mode === 'random' ? { ...settings, lastRandom: effect } : settings;
+      const work = { ...session, day: dateOf(session.startAt), endAt: capturedAt, durationMs: Math.max(0, capturedAt - session.startAt), endPhoto: blob, effect, timing };
+      await finishSession(work, next);
+      settings = next;
+      if (version === viewVersion) await movie(work, { autoplay: true });
+    } finally {
+      back.disabled = retake.disabled = false;
+    }
+  }));
+}
+
+async function movie(initial, { autoplay = false, returnTo } = {}) {
+  let work = initial;
+  const options = Object.entries(effects).map(([id, name]) => '<option value="' + id + '">' + name + '</option>').join('');
+  const version = show('movie', '<header class="row">' + button('ホーム', 'home', 'quiet') +
+    '<h1>ムービー</h1></header><p class="metadata">' + labelDay(work.day) + '<br>' + timeRange(work) +
+    '</p><canvas width="800" height="600" aria-label="自習の開始写真と終了写真のムービー"></canvas>' +
+    '<div class="stack">' + button('再生', 'play', 'primary') +
+    '<label class="field">アニメーション<select id="effect">' + options + '</select></label>' +
+    button('ランダム再抽選', 'reroll') + (returnTo ? button('コレクションに戻る', 'collection') : '') + '</div>');
+  action('home', home);
+  if (returnTo) action('collection', task(returnTo));
+  const select = query('#effect');
+  const play = query('[data-action="play"]');
+  const reroll = query('[data-action="reroll"]');
+  const canvas = query('canvas');
+  select.value = work.effect;
+  play.disabled = reroll.disabled = select.disabled = true;
+  try {
+    const [before, after] = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
+    if (version !== viewVersion) return;
+    frame(canvas, before, after, work.effect, 0);
+    const playback = () => {
+      cancelAnimationFrame(animation);
+      frame(canvas, before, after, work.effect, 0);
+      play.textContent = 'もう一度再生';
+      const { start, transition, end } = work.timing;
+      const since = performance.now();
+      let finished = false;
+      const tick = now => {
+        const elapsed = now - since;
+        if (elapsed >= start && elapsed < start + transition) {
+          frame(canvas, before, after, work.effect, (elapsed - start) / transition);
+        } else if (elapsed >= start + transition && !finished) {
+          frame(canvas, before, after, work.effect, 1);
+          finished = true;
+        }
+        if (elapsed < start + transition + end) animation = requestAnimationFrame(tick);
+      };
+      animation = requestAnimationFrame(tick);
+    };
+    const change = async (id, mode) => {
+      select.disabled = reroll.disabled = true;
+      const next = { ...work, effect: id };
+      const prefs = { ...settings, mode, ...(mode === 'random' ? { lastRandom: id } : { manual: id }) };
+      try {
+        await updateWork(next, prefs);
+        settings = prefs;
+        if (version !== viewVersion) return;
+        work = next;
+        playback();
+      } finally {
+        select.value = work.effect;
+        select.disabled = reroll.disabled = false;
+      }
+    };
+    action('play', playback);
+    action('reroll', task(() => change(pick(work.effect, settings.lastRandom), 'random')));
+    select.addEventListener('change', task(() => change(select.value, 'manual')));
+    play.disabled = reroll.disabled = select.disabled = false;
+    if (autoplay) playback();
+  } catch (error) {
+    if (version === viewVersion) report(error);
+  }
+}
+
+async function collection(month = new Date(), selected = dateOf(Date.now())) {
+  const opened = viewVersion;
+  const works = await allWorks();
+  if (opened !== viewVersion) return;
+  const year = month.getFullYear();
+  const number = month.getMonth();
+  const first = new Date(year, number, 1);
+  const last = new Date(year, number + 1, 0).getDate();
+  const daysWithWorks = new Set(works.map(work => work.day));
+  const dates = Array.from({ length: last }, (_, index) => {
+    const day = index + 1;
+    const key = dateOf(new Date(year, number, day));
+    const mark = daysWithWorks.has(key);
+    return '<button type="button" data-day="' + key + '" aria-label="' + day + '日' + (mark ? '、作品あり' : '') +
+      '" aria-pressed="' + (key === selected) + '"' + (mark ? ' class="marked"' : '') + '>' + day + '</button>';
+  });
+  show('collection', '<header class="row">' + button('ホーム', 'home', 'quiet') + '<h1>コレクション</h1></header>' +
+    '<section aria-label="カレンダー"><div class="month">' + button('前月', 'prev') + '<h2>' + year + '年' +
+    (number + 1) + '月</h2>' + button('翌月', 'next') + '</div><div class="calendar">' +
+    Array.from('日月火水木金土', day => '<span class="weekday">' + day + '</span>').join('') +
+    '<span aria-hidden="true"></span>'.repeat(first.getDay()) + dates.join('') +
+    '</div></section><section id="works"></section>');
+  action('home', home);
+  const move = offset => {
+    const next = new Date(year, number + offset, 1);
+    const today = dateOf(Date.now());
+    return collection(next, today.slice(0, 7) === dateOf(next).slice(0, 7) ? today : dateOf(next));
+  };
+  action('prev', task(() => move(-1)));
+  action('next', task(() => move(1)));
+  let thumbs = [];
+  function showDay(key) {
+    for (const url of thumbs) URL.revokeObjectURL(url);
+    urls = urls.filter(url => !thumbs.includes(url));
+    thumbs = [];
+    app.querySelectorAll('[data-day]').forEach(control => control.setAttribute('aria-pressed', control.dataset.day === key));
+    const items = works.filter(work => work.day === key).sort((a, b) => a.startAt - b.startAt);
+    const rows = items.map((work, index) => {
+      const url = imageUrl(work.endPhoto);
+      thumbs.push(url);
+      return '<article class="work"><img src="' + url + '" alt="終了写真" loading="lazy"><div><p>' +
+        timeRange(work) + '</p><p class="muted">' + effects[work.effect] + '</p><div class="actions">' +
+        button('再生', 'work-' + index) + button('削除', 'delete-' + index, 'quiet') + '</div></div></article>';
+    });
+    query('#works').innerHTML = '<h2>' + labelDay(key) + '</h2>' +
+      (rows.length ? rows.join('') : '<p class="muted">この日の作品はありません。</p>');
+    items.forEach((work, index) => {
+      const returnTo = () => collection(month, key);
+      action('work-' + index, () => movie(work, { returnTo, autoplay: true }));
+      action('delete-' + index, task(async () => {
+        if (!confirm('この作品と2枚の写真を削除しますか？')) return;
+        await remove('works', work.id);
+        await returnTo();
+      }));
+    });
+  }
+  app.querySelectorAll('[data-day]').forEach(control => control.addEventListener('click', () => showDay(control.dataset.day)));
+  showDay(selected);
+}
+
+home();
