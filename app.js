@@ -1,5 +1,6 @@
 import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js';
-import { effects, timing, prepareMovie, frame } from './movie.js';
+import { effects, timing, prepareMovie, movieDuration, renderMovieAt } from './movie.js';
+import { canExportMovie, exportMovie } from './export.js';
 import { decodeImage, loadImage, snapshotPhoto, drawRotatedPhoto, encodePhoto, landscapeAspect, portraitAspect } from './photo.js';
 
 const app = document.querySelector('#app');
@@ -31,6 +32,7 @@ let stream;
 let cameraVersion = 0;
 let viewVersion = 0;
 let animation;
+let exportController;
 let urls = [];
 let saveQueue = Promise.resolve();
 let screen = '';
@@ -53,10 +55,14 @@ function suspendCamera() {
   watchCamera?.();
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) suspendCamera();
+  if (document.hidden) {
+    suspendCamera();
+    exportController?.abort();
+  }
 });
 window.addEventListener('pagehide', () => {
   suspendCamera();
+  exportController?.abort();
   cancelAnimationFrame(animation);
 });
 window.addEventListener('pageshow', event => {
@@ -64,6 +70,8 @@ window.addEventListener('pageshow', event => {
 });
 
 function show(name, body) {
+  exportController?.abort();
+  exportController = undefined;
   stopCamera();
   cancelAnimationFrame(animation);
   urls.forEach(url => URL.revokeObjectURL(url));
@@ -122,7 +130,8 @@ function task(run) {
 }
 
 async function home() {
-  const version = show('home', '<header class="brand">self-study-log</header><section class="hero"><h1>自習フォトムービー</h1><p class="today">' +
+  const version = show('home', '<section class="hero"><h1>AidaFrame</h1>' +
+    '<p class="tagline">2枚の写真、その間にある時間。</p><p class="today">' +
     labelDay(dateOf(Date.now())) + '</p></section><div id="home-controls">読み込み中…</div><footer>写真と作品はこのブラウザに保存されます。ブラウザのデータを消去すると失われることがあります。</footer>');
   try {
     await saveQueue.catch(() => {});
@@ -130,19 +139,15 @@ async function home() {
     if (version !== viewVersion) return;
     settings = { ...defaults, ...persisted };
     query('#home-controls').innerHTML = (session ?
-      '<figure><img src="' + imageUrl(session.startPhoto) + '" alt="開始写真"><figcaption>自習中 · ' +
+      '<figure><img src="' + imageUrl(session.startPhoto) + '" alt="はじまりの写真"><figcaption>記録中 · ' +
         timeLabel.format(session.startAt) + ' 開始</figcaption></figure>' :
       '<div class="empty-frame" aria-hidden="true"><span></span><span></span></div>') +
-      '<div class="stack">' + button(session ? '自習をおわる' : '自習をはじめる', 'capture', 'primary') +
-      button('コレクション', 'collection') + (session ? button('自習を取り消す', 'cancel', 'quiet') : '') + '</div>';
-    const capture = task(async () => {
-      const latest = session ? null : (await allWorks()).sort((a, b) => b.endAt - a.endAt)[0];
-      if (version === viewVersion) camera(session, session?.startPhoto ?? latest?.endPhoto);
-    });
-    action('capture', capture);
+      '<div class="stack">' + button(session ? 'おわる' : 'はじめる', 'capture', 'primary') +
+      button('コレクション', 'collection') + (session ? button('記録を取り消す', 'cancel', 'quiet') : '') + '</div>';
+    action('capture', () => camera(session));
     action('collection', task(() => collection()));
     if (session) action('cancel', task(async () => {
-      if (confirm('進行中の自習を取り消しますか？ 開始写真も削除されます。')) {
+      if (confirm('進行中の記録を取り消しますか？ はじまりの写真も削除されます。')) {
         await cancelSession(session);
         await home();
       }
@@ -163,9 +168,10 @@ function saveGhost(patch) {
   saveQueue.catch(error => { if (viewVersion === version) report(error); });
 }
 
-function camera(session, guide) {
+function camera(session) {
+  const guide = session?.startPhoto;
   const aspect = session?.photoAspect ?? (matchMedia('(orientation: portrait)').matches ? portraitAspect : landscapeAspect);
-  const title = session ? '終了写真を撮る' : '開始写真を撮る';
+  const title = session ? 'おわりの写真を撮る' : 'はじまりの写真を撮る';
   const version = show('camera', '<header class="row">' + button('戻る', 'back', 'quiet') +
     '<h1>' + title + '</h1></header><div class="capture-stage"><div class="viewport capture-frame">' +
     '<video autoplay muted playsinline></video></div></div><div class="capture-controls">' +
@@ -271,7 +277,7 @@ function camera(session, guide) {
     if (version !== viewVersion) return;
     const still = snapshotPhoto(source);
     if (source === video) suspendCamera();
-    confirmPhoto(session, guide, still, capturedAt);
+    confirmPhoto(session, still, capturedAt);
   };
   action('shutter', task(() => review(video, Date.now())));
   file.addEventListener('change', task(async () => {
@@ -282,7 +288,7 @@ function camera(session, guide) {
   open();
 }
 
-function confirmPhoto(session, guide, still, capturedAt) {
+function confirmPhoto(session, still, capturedAt) {
   const version = show('review', '<header class="row">' + button('戻る', 'back', 'quiet') +
     '<h1>写真を確認</h1><div class="rotation-controls">' +
     '<button type="button" class="quiet" data-action="rotate-left" aria-label="左に90度回転">↶</button>' +
@@ -317,7 +323,7 @@ function confirmPhoto(session, guide, still, capturedAt) {
   action('rotate-left', () => updatePreview(-1));
   action('rotate-right', () => updatePreview(1));
   action('back', home);
-  action('retake', () => camera(session, guide));
+  action('retake', () => camera(session));
   action('save', task(async () => {
     back.disabled = retake.disabled = rotateLeft.disabled = rotateRight.disabled = true;
     try {
@@ -343,49 +349,144 @@ function confirmPhoto(session, guide, still, capturedAt) {
   }));
 }
 
+function setupMovieExport(photos, currentWork, controls, version) {
+  const available = canExportMovie();
+  const result = query('.export-result');
+  const status = query('.export-status');
+  const help = query('.export-help');
+  const progress = query('progress');
+  const links = query('.export-links');
+  const download = query('.download');
+  const share = query('[data-action="share"]');
+  let url;
+  let file;
+
+  function clear() {
+    if (url) {
+      URL.revokeObjectURL(url);
+      urls = urls.filter(entry => entry !== url);
+      download.removeAttribute('href');
+      url = undefined;
+    }
+    file = undefined;
+    links.hidden = true;
+    progress.hidden = true;
+    result.hidden = available;
+    status.textContent = available ? '' : 'このブラウザは動画の書き出しに対応していません。';
+    help.textContent = '';
+  }
+
+  clear();
+  action('share', task(async () => {
+    if (!file) return;
+    try {
+      await navigator.share({ files: [file] });
+    } catch (error) {
+      if (error.name !== 'AbortError') help.textContent = '共有できない場合は、ダウンロードでファイルに保存してください。';
+    }
+  }));
+  action('export', task(async () => {
+    if (!available || exportController) return;
+    const controller = new AbortController();
+    exportController = controller;
+    clear();
+    controls.forEach(control => { control.disabled = true; });
+    cancelAnimationFrame(animation);
+    result.hidden = progress.hidden = false;
+    status.textContent = '動画を生成中… この画面を開いたままお待ちください。';
+    progress.value = 0;
+    const work = currentWork();
+
+    try {
+      const { blob, label, extension } = await exportMovie(photos, work, {
+        signal: controller.signal,
+        onProgress: percent => { progress.value = percent; },
+      });
+      if (viewVersion !== version || controller.signal.aborted) return;
+      const started = new Date(work.startAt);
+      const stamp = [started.getHours(), started.getMinutes(), started.getSeconds()]
+        .map(value => String(value).padStart(2, '0')).join('');
+      const name = 'AidaFrame_' + work.day + '_' + stamp + '_' + work.id.slice(0, 8) + '.' + extension;
+      url = imageUrl(blob);
+      download.href = url;
+      download.download = name;
+      file = new File([blob], name, { type: blob.type });
+      let canShare = false;
+      try {
+        canShare = Boolean(navigator.share && navigator.canShare?.({ files: [file] }));
+      } catch { /* Download remains available. */ }
+      share.hidden = !canShare;
+      links.hidden = false;
+      status.textContent = label + ' の動画を生成しました。';
+      help.textContent = canShare && extension === 'mp4'
+        ? '写真アプリに入れるには「共有・保存」を押し、「ビデオを保存」が表示された場合に選んでください。'
+        : 'ダウンロードした動画は端末の「ファイル」などで開けます。';
+    } catch (error) {
+      if (version !== viewVersion) return;
+      status.textContent = controller.signal.aborted
+        ? '動画の生成を中断しました。もう一度「動画を保存」を押してください。'
+        : error.message;
+    } finally {
+      if (exportController === controller) exportController = undefined;
+      progress.hidden = true;
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }));
+  return { available, clear };
+}
+
 async function movie(initial, { autoplay = false, returnTo } = {}) {
   let work = initial;
   const options = Object.entries(effects).map(([id, name]) => '<option value="' + id + '">' + name + '</option>').join('');
   const version = show('movie', '<header class="row">' + button('ホーム', 'home', 'quiet') +
     '<h1>ムービー</h1></header><p class="metadata">' + labelDay(work.day) + '<br>' + timeRange(work) +
-    '</p><canvas width="800" height="600" aria-label="自習の開始写真と終了写真のムービー"></canvas>' +
+    '</p><canvas width="800" height="600" aria-label="はじまりとおわりの写真のムービー"></canvas>' +
     '<div class="stack">' + button('再生', 'play', 'primary') +
     '<label class="field">アニメーション<select id="effect">' + options + '</select></label>' +
-    button('ランダム再抽選', 'reroll') + (returnTo ? button('コレクションに戻る', 'collection') : '') + '</div>');
+    button('ランダム再抽選', 'reroll') + button('動画を保存', 'export') +
+    '<section class="export-result" hidden aria-label="動画ファイル">' +
+    '<p class="export-status" role="status"></p><progress max="100" value="0" aria-label="動画の生成進捗" hidden></progress>' +
+    '<div class="export-links" hidden><a class="download" download>ダウンロード</a>' +
+    button('共有・保存', 'share') + '</div><p class="export-help muted"></p></section>' +
+    (returnTo ? button('コレクションに戻る', 'collection') : '') + '</div>');
   action('home', home);
   if (returnTo) action('collection', task(returnTo));
   const select = query('#effect');
   const play = query('[data-action="play"]');
   const reroll = query('[data-action="reroll"]');
   const canvas = query('canvas');
+  const exportButton = query('[data-action="export"]');
   select.value = work.effect;
-  play.disabled = reroll.disabled = select.disabled = true;
+  play.disabled = reroll.disabled = select.disabled = exportButton.disabled = true;
   try {
     const photos = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
     if (version !== viewVersion) return;
     const [before, after] = prepareMovie(canvas, ...photos);
-    frame(canvas, before, after, work.effect, 0);
+    const render = elapsed => renderMovieAt(canvas, before, after, work.effect, work.timing, elapsed);
+    render(0);
     const playback = () => {
       cancelAnimationFrame(animation);
-      frame(canvas, before, after, work.effect, 0);
+      render(0);
       play.textContent = 'もう一度再生';
-      const { start, transition, end } = work.timing;
+      const { start, transition } = work.timing;
+      const duration = movieDuration(work.timing);
       const since = performance.now();
       let finished = false;
       const tick = now => {
         const elapsed = now - since;
         if (elapsed >= start && elapsed < start + transition) {
-          frame(canvas, before, after, work.effect, (elapsed - start) / transition);
+          render(elapsed);
         } else if (elapsed >= start + transition && !finished) {
-          frame(canvas, before, after, work.effect, 1);
+          render(elapsed);
           finished = true;
         }
-        if (elapsed < start + transition + end) animation = requestAnimationFrame(tick);
+        if (elapsed < duration) animation = requestAnimationFrame(tick);
       };
       animation = requestAnimationFrame(tick);
     };
+    const exporter = setupMovieExport(photos, () => work, [play, reroll, select], version);
     const change = async (id, mode) => {
-      select.disabled = reroll.disabled = true;
+      select.disabled = reroll.disabled = exportButton.disabled = true;
       const next = { ...work, effect: id };
       const prefs = { ...settings, mode, ...(mode === 'random' ? { lastRandom: id } : { manual: id }) };
       try {
@@ -393,16 +494,19 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
         settings = prefs;
         if (version !== viewVersion) return;
         work = next;
+        exporter.clear();
         playback();
       } finally {
         select.value = work.effect;
         select.disabled = reroll.disabled = false;
+        exportButton.disabled = !exporter.available;
       }
     };
     action('play', playback);
     action('reroll', task(() => change(pick(work.effect, settings.lastRandom), 'random')));
     select.addEventListener('change', task(() => change(select.value, 'manual')));
     play.disabled = reroll.disabled = select.disabled = false;
+    exportButton.disabled = !exporter.available;
     if (autoplay) playback();
   } catch (error) {
     if (version === viewVersion) report(error);
@@ -449,7 +553,7 @@ async function collection(month = new Date(), selected = dateOf(Date.now())) {
     const rows = items.map((work, index) => {
       const url = imageUrl(work.endPhoto);
       thumbs.push(url);
-      return '<article class="work"><img src="' + url + '" alt="終了写真" loading="lazy"><div><p>' +
+      return '<article class="work"><img src="' + url + '" alt="おわりの写真" loading="lazy"><div><p>' +
         timeRange(work) + '</p><p class="muted">' + effects[work.effect] + '</p><div class="actions">' +
         button('再生', 'work-' + index) + button('削除', 'delete-' + index, 'quiet') + '</div></div></article>';
     });

@@ -21,8 +21,8 @@ main {
 h1, h2, p, figure { margin: 0; }
 h1 { font-size: clamp(1.3rem, 6vw, 1.9rem); letter-spacing: .02em; }
 h2 { font-size: 1rem; }
-.brand { color: var(--accent); font-weight: 700; letter-spacing: .08em; font-size: .875rem; }
 .hero { margin: 1.75rem 0 1rem; }
+.tagline { margin-top: .3rem; }
 .today { margin-top: .45rem; color: var(--muted); }
 .row { display: flex; align-items: center; gap: .8rem; margin-bottom: 1rem; }
 button, select, .file-choice {
@@ -114,6 +114,23 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; }
 }
 .work img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: .4rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .35rem; }
+
+.export-result {
+  display: grid;
+  gap: .6rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  padding: .75rem;
+}
+.export-result progress { width: 100%; accent-color: var(--accent); }
+.export-links { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; }
+.download {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent);
+  font-weight: 650;
+}
 
 main:is([data-screen="camera"], [data-screen="review"]) {
   display: flex;

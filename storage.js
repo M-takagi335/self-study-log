@@ -71,7 +71,7 @@ export const remove = (store, key) => transact([store], 'readwrite', table => {
 });
 
 function ensureSession(current, expected) {
-  if (current?.id !== expected?.id) throw new Error('自習の状態が変更されました。ホームで確認してください。');
+  if (current?.id !== expected?.id) throw new Error('記録の状態が変更されました。ホームで確認してください。');
 }
 export async function startSession(session) {
   const startPhoto = await session.startPhoto.arrayBuffer();

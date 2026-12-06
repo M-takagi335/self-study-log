@@ -9,19 +9,22 @@ export const effects = {
   cube: 'キューブ',
   mosaic: 'モザイク',
   blinds: 'ブラインド',
+  'circle-wipe': '円形ワイプ',
+  'clock-wipe': 'クロックワイプ',
+  curtain: 'カーテン',
 };
 
 export const timing = { start: 1500, transition: 2000, end: 1500 };
 const clamp = value => Math.min(1, Math.max(0, value));
 const ease = value => value * value * (3 - 2 * value);
 
-export function prepareMovie(canvas, startPhoto, endPhoto) {
-  const startWidth = startPhoto.naturalWidth;
-  const startHeight = startPhoto.naturalHeight;
-  const scale = Math.min(1, 800 / Math.max(startWidth, startHeight));
-  canvas.width = Math.max(1, Math.round(startWidth * scale));
-  canvas.height = Math.max(1, Math.round(startHeight * scale));
-  if (startWidth === startHeight) canvas.height = Math.max(1, Math.round(canvas.width * 3 / 4));
+export function prepareMovie(canvas, startPhoto, endPhoto, { longEdge = 800, shortEdge = longEdge, even = false } = {}) {
+  const width = startPhoto.naturalWidth;
+  const height = width === startPhoto.naturalHeight ? width * 3 / 4 : startPhoto.naturalHeight;
+  const scale = Math.min(1, longEdge / Math.max(width, height), shortEdge / Math.min(width, height));
+  const dimension = value => even ? Math.max(2, 2 * Math.floor(value / 2)) : Math.max(1, Math.round(value));
+  canvas.width = dimension(width * scale);
+  canvas.height = dimension(height * scale);
 
   // Fit both photos once so every effect samples the same coordinate system.
   return [startPhoto, endPhoto].map(photo => {
@@ -37,6 +40,12 @@ export function prepareMovie(canvas, startPhoto, endPhoto) {
     context.drawImage(photo, (fitted.width - width) / 2, (fitted.height - height) / 2, width, height);
     return fitted;
   });
+}
+
+export const movieDuration = ({ start, transition, end }) => start + transition + end;
+
+export function renderMovieAt(canvas, before, after, effect, { start, transition }, elapsed) {
+  frame(canvas, before, after, effect, (elapsed - start) / transition);
 }
 
 export function frame(canvas, before, after, effect, progress) {
@@ -74,6 +83,33 @@ export function frame(canvas, before, after, effect, progress) {
       draw(before);
       cut(after, 0, 0, w * t, h);
       break;
+    case 'circle-wipe':
+    case 'clock-wipe': {
+      draw(before);
+      const radius = Math.hypot(w, h) / 2;
+      ctx.save();
+      ctx.beginPath();
+      if (effect === 'circle-wipe') {
+        ctx.arc(w / 2, h / 2, radius * t, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(w / 2, h / 2);
+        ctx.arc(w / 2, h / 2, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t);
+        ctx.closePath();
+      }
+      ctx.clip();
+      draw(after);
+      ctx.restore();
+      break;
+    }
+    case 'curtain': {
+      draw(after);
+      const shift = Math.round(w * t / 2);
+      // Slide each half of the outgoing photo away from the seam.
+      const half = Math.floor(w / 2);
+      ctx.drawImage(before, 0, 0, half, h, -shift, 0, half, h);
+      ctx.drawImage(before, half, 0, w - half, h, half + shift, 0, w - half, h);
+      break;
+    }
     case 'page-turn': {
       draw(after);
       const edge = w * (1 - t);
