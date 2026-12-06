@@ -169,7 +169,8 @@ function saveGhost(patch) {
 }
 
 function camera(session) {
-  const guide = session?.startPhoto;
+  const turns = session?.startPhotoTurns;
+  const guide = Number.isInteger(turns) ? session.startPhoto : undefined;
   const aspect = session?.photoAspect ?? (matchMedia('(orientation: portrait)').matches ? portraitAspect : landscapeAspect);
   const title = session ? 'おわりの写真を撮る' : 'はじまりの写真を撮る';
   const version = show('camera', '<header class="row">' + button('戻る', 'back', 'quiet') +
@@ -255,9 +256,11 @@ function camera(session) {
     // Keep the URL alive while this screen owns the image, including during decoding.
     decodeImage(imageUrl(guide)).then(image => {
       if (version !== viewVersion) return;
-      ghost = image;
+      ghost = document.createElement('canvas');
+      // Undo the review edit for alignment while keeping the saved photo as confirmed.
+      drawRotatedPhoto(image, ghost, (4 - turns) % 4);
       ghost.className = 'ghost';
-      ghost.alt = '';
+      ghost.setAttribute('aria-hidden', 'true');
       syncGuide();
       viewport.append(ghost);
     }).catch(() => {
@@ -331,7 +334,9 @@ function confirmPhoto(session, still, capturedAt) {
       const aspect = canvas.width / canvas.height;
       const blob = await encodePhoto(canvas);
       if (!session) {
-        await startSession({ id: newSessionId(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect });
+        await startSession({
+          id: newSessionId(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect, startPhotoTurns: turns,
+        });
         if (version === viewVersion) await home();
         return;
       }
