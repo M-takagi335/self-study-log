@@ -1,6 +1,6 @@
 import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js';
 import { effects, timing, frame } from './movie.js';
-import { loadImage, capturePhoto } from './photo.js';
+import { decodeImage, loadImage, capturePhoto, landscapeAspect, portraitAspect } from './photo.js';
 
 const app = document.querySelector('#app');
 const defaults = { ghost: true, opacity: 35, mode: 'random', manual: 'fade', lastRandom: null };
@@ -38,7 +38,10 @@ function stopCamera() {
   stream?.getTracks().forEach(track => track.stop());
   stream = undefined;
   const video = query('video');
-  if (video) video.srcObject = null;
+  if (video) {
+    video.classList.remove('is-live');
+    video.srcObject = null;
+  }
 }
 
 function suspendCamera() {
@@ -64,6 +67,7 @@ function show(name, body) {
   urls = [];
   watchCamera = null;
   screen = name;
+  app.dataset.screen = name;
   viewVersion++;
   app.innerHTML = body + '<p class="notice" role="status" hidden></p>';
   const heading = query('h1');
@@ -152,18 +156,25 @@ function saveGhost(patch) {
   saveQueue.catch(error => { if (viewVersion === version) report(error); });
 }
 
-function camera(session, guide) {
+function camera(session, guide, aspect = session
+  ? session.photoAspect ?? landscapeAspect
+  : matchMedia('(orientation: portrait)').matches ? portraitAspect : landscapeAspect) {
   const title = session ? '終了写真を撮る' : '開始写真を撮る';
   const version = show('camera', '<header class="row">' + button('戻る', 'back', 'quiet') +
-    '<h1>' + title + '</h1></header><div class="viewport"><video autoplay muted playsinline></video>' +
-    (guide ? '<img class="ghost" src="' + imageUrl(guide) + '" alt="">' : '') +
-    '</div><p class="camera-status" role="status">カメラを準備しています…</p>' +
-    (guide ? '<div class="ghost-controls"><label><input type="checkbox" id="ghost"> ゴースト表示</label>' +
+    '<h1>' + title + '</h1></header><div class="capture-stage"><div class="viewport capture-frame">' +
+    '<video autoplay muted playsinline></video></div></div><div class="capture-controls">' +
+    '<p class="camera-status" role="status">カメラを準備しています…</p>' +
+    (guide instanceof Blob && guide.size > 0 ? '<div class="ghost-controls" hidden><label><input type="checkbox" id="ghost"> ゴースト表示</label>' +
       '<label id="opacity-row" for="opacity">不透明度 <output id="opacity-value"></output><input id="opacity" type="range" min="10" max="80"></label></div>' : '') +
-    '<div class="stack"><button type="button" class="shutter" data-action="shutter" aria-label="撮影" disabled></button>' +
+    '<div class="capture-actions"><button type="button" class="shutter" data-action="shutter" aria-label="撮影" disabled></button>' +
     button('カメラを再開', 'restart') +
     '<label id="file-choice" class="file-choice" hidden>写真を選ぶ<input type="file" accept="image/*" aria-describedby="file-help"></label>' +
-    '<p id="file-help" class="muted" hidden>写真ファイルを選ぶ場合は、ゴースト撮影アシストを利用できません。</p></div>');
+    '<p id="file-help" class="muted" hidden>写真ファイルを選ぶ場合は、ゴースト撮影アシストを利用できません。</p></div></div>');
+  const viewport = query('.viewport');
+  viewport.style.setProperty('--photo-aspect', aspect);
+  const guideControls = query('.ghost-controls');
+  let ghost;
+  let cameraReady = false;
   const video = query('video');
   const status = query('.camera-status');
   const shutter = query('[data-action="shutter"]');
@@ -173,19 +184,19 @@ function camera(session, guide) {
     if (version !== viewVersion) return;
     status.textContent = message;
     status.hidden = !message;
+    cameraReady = state === 'ready';
+    video.classList.toggle('is-live', cameraReady);
     shutter.hidden = state === 'paused' || state === 'failed';
-    shutter.disabled = state !== 'ready';
+    shutter.disabled = !cameraReady;
     restart.hidden = state !== 'paused' && state !== 'failed';
     query('#file-choice').hidden = state !== 'failed';
     query('#file-help').hidden = state !== 'failed';
-    if (guide) {
-      query('.ghost-controls').hidden = state !== 'ready';
-      syncGuide();
-    }
+    if (guideControls) syncGuide();
   }
   function syncGuide() {
-    const ghost = query('.ghost');
-    ghost.hidden = !settings.ghost || shutter.disabled;
+    guideControls.hidden = !ghost || !cameraReady;
+    if (!ghost) return;
+    ghost.hidden = !settings.ghost || !cameraReady;
     ghost.style.opacity = settings.opacity / 100;
     query('#ghost').checked = settings.ghost;
     query('#opacity-row').hidden = !settings.ghost;
@@ -206,7 +217,7 @@ function camera(session, guide) {
       stream = candidate;
       video.srcObject = candidate;
       await video.play();
-      if (attempt === cameraVersion) present('ready');
+      if (attempt === cameraVersion) showLiveFrame();
     } catch (error) {
       if (attempt !== cameraVersion || version !== viewVersion) return;
       stopCamera();
@@ -215,10 +226,30 @@ function camera(session, guide) {
         'カメラを利用できません。写真を選ぶか、カメラを再開してください。');
     }
   }
+  function showLiveFrame() {
+    if (version === viewVersion && stream && video.srcObject === stream &&
+        video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) {
+      present('ready');
+    }
+  }
+  video.addEventListener('loadeddata', showLiveFrame);
+  video.addEventListener('playing', showLiveFrame);
   watchCamera = () => present('paused', 'カメラを停止しました。撮影するには再開してください。');
   action('back', home);
   action('restart', open);
-  if (guide) {
+  if (guideControls) {
+    // Keep the URL alive while this screen owns the image, including during decoding.
+    decodeImage(imageUrl(guide)).then(image => {
+      if (version !== viewVersion) return;
+      ghost = image;
+      ghost.className = 'ghost';
+      ghost.alt = '';
+      syncGuide();
+      viewport.append(ghost);
+    }).catch(() => {
+      // An unreadable guide still allows ordinary camera capture.
+      guideControls.remove();
+    });
     query('#ghost').addEventListener('change', event => {
       saveGhost({ ghost: event.target.checked });
       syncGuide();
@@ -229,10 +260,11 @@ function camera(session, guide) {
     });
   }
   const review = async (source, capturedAt) => {
-    const pending = capturePhoto(source);
+    if (version !== viewVersion) return;
+    const pending = capturePhoto(source, aspect);
     if (source === video) suspendCamera();
     const blob = await pending;
-    if (version === viewVersion) confirmPhoto(session, guide, blob, capturedAt);
+    if (version === viewVersion) confirmPhoto(session, guide, blob, capturedAt, aspect);
   };
   action('shutter', task(() => review(video, Date.now())));
   file.addEventListener('change', task(async () => {
@@ -243,20 +275,33 @@ function camera(session, guide) {
   open();
 }
 
-function confirmPhoto(session, guide, blob, capturedAt) {
+function confirmPhoto(session, guide, blob, capturedAt, aspect) {
   const version = show('review', '<header class="row">' + button('戻る', 'back', 'quiet') +
-    '<h1>写真を確認</h1></header><figure><img src="' + imageUrl(blob) + '" alt="撮影した写真"></figure>' +
-    '<div class="stack">' + button('この写真を使う', 'save', 'primary') + button('撮り直す', 'retake') + '</div>');
+    '<h1>写真を確認</h1></header><div class="capture-stage"><figure class="capture-frame"></figure></div>' +
+    '<div class="capture-controls capture-actions">' + button('撮り直す', 'retake') +
+    button('この写真を使う', 'save', 'primary') + '</div>');
+  const preview = query('.capture-frame');
+  preview.style.setProperty('--photo-aspect', aspect);
   const back = query('[data-action="back"]');
   const retake = query('[data-action="retake"]');
+  const save = query('[data-action="save"]');
+  save.disabled = true;
+  decodeImage(imageUrl(blob)).then(image => {
+    if (version !== viewVersion) return;
+    image.alt = '撮影した写真';
+    preview.append(image);
+    save.disabled = false;
+  }).catch(error => {
+    if (version === viewVersion) report(error);
+  });
   action('back', home);
-  action('retake', () => camera(session, guide));
+  action('retake', () => camera(session, guide, aspect));
   action('save', task(async () => {
     back.disabled = retake.disabled = true;
     try {
       await saveQueue.catch(() => {});
       if (!session) {
-        await startSession({ id: crypto.randomUUID(), startAt: capturedAt, startPhoto: blob });
+        await startSession({ id: crypto.randomUUID(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect });
         if (version === viewVersion) await home();
         return;
       }
@@ -292,6 +337,10 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
   try {
     const [before, after] = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
     if (version !== viewVersion) return;
+    // Legacy works and new portrait works each retain their original framing.
+    canvas.width = before.naturalWidth / 2;
+    canvas.height = before.naturalHeight / 2;
+    canvas.style.aspectRatio = canvas.width + ' / ' + canvas.height;
     frame(canvas, before, after, work.effect, 0);
     const playback = () => {
       cancelAnimationFrame(animation);

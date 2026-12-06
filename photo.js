@@ -1,18 +1,30 @@
-export const photoWidth = 1600;
-export const photoHeight = 1200;
+export const landscapeAspect = 4 / 3;
+export const portraitAspect = 3 / 4;
 
-function loadImage(blob) {
-  const url = URL.createObjectURL(blob);
+export async function decodeImage(url) {
   const image = new Image();
-  return new Promise((resolve, reject) => {
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('写真を読み込めませんでした。別の写真を選んでください。'));
-    image.src = url;
-  }).finally(() => URL.revokeObjectURL(url));
+  image.src = url;
+  try {
+    await image.decode();
+    if (image.naturalWidth && image.naturalHeight) return image;
+  } catch {
+    // Treat incomplete or undecodable images as unavailable.
+  }
+  throw new Error('写真を読み込めませんでした。別の写真を選んでください。');
 }
-export { loadImage };
 
-export async function capturePhoto(source) {
+export async function loadImage(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await decodeImage(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function capturePhoto(source, aspect = landscapeAspect) {
+  const photoWidth = aspect < 1 ? 1200 : 1600;
+  const photoHeight = aspect < 1 ? 1600 : 1200;
   const sw = source.videoWidth || source.naturalWidth;
   const sh = source.videoHeight || source.naturalHeight;
   if (!sw || !sh) throw new Error('写真の準備ができていません。もう一度お試しください。');
