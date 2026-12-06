@@ -40,16 +40,32 @@ export async function transact(names, mode, use) {
   });
 }
 
-export const get = (store, key) => transact([store], 'readonly', (table, read, done) => {
-  read(table(store).get(key), done);
-});
+// Store JPEG bytes instead of file-backed Blobs, whose IndexedDB handling varies by Safari version.
+function restorePhotos(record) {
+  if (!record) return record;
+  const restored = { ...record };
+  for (const key of ['startPhoto', 'endPhoto']) {
+    if (restored[key] instanceof ArrayBuffer) restored[key] = new Blob([restored[key]], { type: 'image/jpeg' });
+  }
+  return restored;
+}
+
+export async function get(store, key) {
+  const value = await transact([store], 'readonly', (table, read, done) => {
+    read(table(store).get(key), done);
+  });
+  return store === 'works' || (store === 'state' && key === 'session') ? restorePhotos(value) : value;
+}
 export const put = (store, value, key) => transact([store], 'readwrite', table => {
   if (key === undefined) table(store).put(value);
   else table(store).put(value, key);
 });
-export const allWorks = () => transact(['works'], 'readonly', (table, read, done) => {
-  read(table('works').getAll(), done);
-});
+export async function allWorks() {
+  const records = await transact(['works'], 'readonly', (table, read, done) => {
+    read(table('works').getAll(), done);
+  });
+  return records.map(restorePhotos);
+}
 export const remove = (store, key) => transact([store], 'readwrite', table => {
   table(store).delete(key);
 });
@@ -57,12 +73,13 @@ export const remove = (store, key) => transact([store], 'readwrite', table => {
 function ensureSession(current, expected) {
   if (current?.id !== expected?.id) throw new Error('自習の状態が変更されました。ホームで確認してください。');
 }
-export function startSession(session) {
+export async function startSession(session) {
+  const startPhoto = await session.startPhoto.arrayBuffer();
   return transact(['state'], 'readwrite', (table, read) => {
     const state = table('state');
     read(state.get('session'), current => {
       ensureSession(current, undefined);
-      state.add(session, 'session');
+      state.add({ ...session, startPhoto }, 'session');
     });
   });
 }
@@ -75,12 +92,13 @@ export function cancelSession(session) {
     });
   });
 }
-export function finishSession(work, settings) {
+export async function finishSession(work, settings) {
+  const [startPhoto, endPhoto] = await Promise.all([work.startPhoto.arrayBuffer(), work.endPhoto.arrayBuffer()]);
   return transact(['state', 'works'], 'readwrite', (table, read) => {
     const state = table('state');
     read(state.get('session'), current => {
       ensureSession(current, work);
-      table('works').add(work);
+      table('works').add({ ...work, startPhoto, endPhoto });
       state.put(settings, 'settings');
       state.delete('session');
     });
@@ -91,7 +109,7 @@ export function updateWork(work, settings) {
     const works = table('works');
     read(works.get(work.id), current => {
       if (!current) throw new Error('作品が削除されました。コレクションを確認してください。');
-      works.put(work);
+      works.put({ ...current, effect: work.effect });
       table('state').put(settings, 'settings');
     });
   });

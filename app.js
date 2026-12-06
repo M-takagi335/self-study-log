@@ -20,6 +20,9 @@ const pick = (...excluded) => {
   const options = Object.keys(effects).filter(id => !excluded.includes(id));
   return options[Math.floor(Math.random() * options.length)];
 };
+// Session IDs are opaque. getRandomValues also works on Safari versions without randomUUID.
+const newSessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 const button = (label, action, style = '') => '<button type="button" data-action="' + action + '" class="' + style + '">' + label + '</button>';
 const query = selector => app.querySelector(selector);
 const action = (name, run) => query('[data-action="' + name + '"]').addEventListener('click', run);
@@ -85,15 +88,19 @@ function imageUrl(blob) {
   return url;
 }
 
-function report(error) {
+function report(error, savingPhoto = false) {
   const notice = query('.notice');
   notice.hidden = false;
   if (error?.name === 'QuotaExceededError') {
     notice.textContent = '空き容量が足りません。不要な作品を削除するか、端末の空き容量を増やしてからお試しください。';
+  } else if (savingPhoto && error?.name !== 'Error') {
+    const code = /^[A-Za-z]{1,40}$/.test(error?.name ?? '') ? '（' + error.name + '）' : '';
+    notice.textContent = '写真を保存できませんでした' + code + '。もう一度「この写真を使う」を押してください。';
   } else {
     notice.textContent = error?.name === 'Error' ? error.message :
       'データを読み込み、または保存できませんでした。端末の保存設定を確認して、もう一度お試しください。';
   }
+  if (savingPhoto) notice.scrollIntoView({ block: 'nearest' });
 }
 
 function task(run) {
@@ -301,7 +308,7 @@ function confirmPhoto(session, guide, blob, capturedAt, aspect) {
     try {
       await saveQueue.catch(() => {});
       if (!session) {
-        await startSession({ id: crypto.randomUUID(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect });
+        await startSession({ id: newSessionId(), startAt: capturedAt, startPhoto: blob, photoAspect: aspect });
         if (version === viewVersion) await home();
         return;
       }
@@ -311,6 +318,8 @@ function confirmPhoto(session, guide, blob, capturedAt, aspect) {
       await finishSession(work, next);
       settings = next;
       if (version === viewVersion) await movie(work, { autoplay: true });
+    } catch (error) {
+      if (version === viewVersion) report(error, true);
     } finally {
       back.disabled = retake.disabled = false;
     }
