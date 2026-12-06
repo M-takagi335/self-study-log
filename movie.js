@@ -20,6 +20,19 @@ export const defaultTimeDisplay = 'elapsed';
 const clockFormat = new Intl.DateTimeFormat('ja-JP', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
+const timeFontFamily = '"AidaFrameTime", ui-monospace, monospace';
+let timeFont;
+
+export function loadTimeFont() {
+  if (typeof FontFace === 'undefined' || !document.fonts) return;
+  timeFont ??= (async () => {
+    const url = new URL('./fonts/dm-mono-medium.woff2', import.meta.url);
+    const face = new FontFace('AidaFrameTime', 'url("' + url.href + '")', { weight: '500' });
+    await face.load();
+    document.fonts.add(face);
+  })().catch(() => { /* The time label remains legible in the local monospace fallback. */ });
+  return timeFont;
+}
 const clamp = value => Math.min(1, Math.max(0, value));
 const ease = value => value * value * (3 - 2 * value);
 
@@ -88,7 +101,7 @@ export function renderMovieAt(canvas, before, after, effect, { start, transition
   const inset = unit * 0.046;
   context.save();
   context.globalAlpha = opacity;
-  context.font = '600 ' + fontSize + 'px system-ui, sans-serif';
+  context.font = '500 ' + fontSize + 'px ' + timeFontFamily;
   context.textBaseline = 'bottom';
   context.lineJoin = 'round';
   context.lineWidth = Math.max(0.5, fontSize * 0.085);

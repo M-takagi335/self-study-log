@@ -1,9 +1,9 @@
 import { get, put, allWorks, remove, startSession, cancelSession, finishSession, updateWork } from './storage.js?v=20261206-time';
 import {
   effects, timing, timeDisplays, defaultTimeDisplay, workTimeDisplay, movieTimeLabels,
-  prepareMovie, movieDuration, renderMovieAt,
-} from './movie.js?v=20261206-time';
-import { canExportMovie, exportMovie } from './export.js?v=20261206-time';
+  prepareMovie, movieDuration, renderMovieAt, loadTimeFont,
+} from './movie.js?v=20261206-type';
+import { canExportMovie, exportMovie } from './export.js?v=20261206-type';
 import { decodeImage, loadImage, snapshotPhoto, drawRotatedPhoto, encodePhoto, landscapeAspect, portraitAspect } from './photo.js';
 
 const app = document.querySelector('#app');
@@ -475,7 +475,8 @@ async function movie(initial, { autoplay = false, returnTo } = {}) {
   timeSelect.value = workTimeDisplay(work);
   play.disabled = reroll.disabled = select.disabled = timeSelect.disabled = exportButton.disabled = true;
   try {
-    const photos = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto)]);
+    const [startPhoto, endPhoto] = await Promise.all([loadImage(work.startPhoto), loadImage(work.endPhoto), loadTimeFont()]);
+    const photos = [startPhoto, endPhoto];
     if (version !== viewVersion) return;
     const [before, after] = prepareMovie(canvas, ...photos);
     let labels = movieTimeLabels(work);
